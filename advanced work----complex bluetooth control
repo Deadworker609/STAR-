@@ -1,0 +1,139 @@
+/*其他软件修改包头尾及校验和计算方法即可*/
+#include <Servo.h>
+#include <SoftwareSerial.h>
+const byte HEAD = 0xA5;   
+const byte TAIL = 0x5A;  //蓝牙调试的头尾 
+byte rxBuffer[64];        
+int rxIndex = 0;          
+int servoAngle = 0;       
+bool isAngleReceived = false;
+bool isLastTailFound = false;
+// 标记是否已找到“最后一个包尾”（连续接收时，仅当后续无新包尾，当前包尾即为最后一个）
+const unsigned long TAIL_DELAY = 2;
+// 包尾检测延时（避免误判，加上打印时间8ms足够）
+unsigned long lastReceiveTime = 0;
+//记下时间，来判断延时是否过设定时间
+Servo myservo;
+SoftwareSerial BTserial(2, 3);//软串口
+void setup() {
+  Serial.begin(9600);
+  BTserial.begin(9600);
+  myservo.attach(6);       
+  myservo.write(0); //由于本人舵机初始为90°，所以需要初始化       
+}
+void loop() {
+  // 第一步：持续接收蓝牙数据，存入缓冲区
+  while (BTserial.available() > 0){
+    byte data = BTserial.read();
+    Serial.print("Received byte: 0x");
+    Serial.println(data, HEX);
+    if (rxIndex < sizeof(rxBuffer))//循环使读取全部缓存 
+    {
+      rxBuffer[rxIndex++] = data;
+    } else {
+      rxIndex = 0;
+      Serial.println("Buffer overflow, reset.");
+    }
+    /* 收到包尾时，更新最后接收时间，暂不处理（等待确认是否为最后一个包尾），
+    原因是此app是以0x5A为包尾，但与90的5A好巧不巧地撞车了，没办法就加上了延时判断包尾是否是最后一个*/
+    if (data == TAIL) {
+      lastReceiveTime = millis();
+      isLastTailFound = true; // 标记有包尾，待确认是否为最后一个
+    }
+  }// 第二步：判断“最后一个包尾”——收到过包尾，且后续超时无新数据（确认无更多包尾）
+  if (isLastTailFound && (millis() - lastReceiveTime >= TAIL_DELAY)) {
+    Serial.print("Full Packet (after last TAIL): ");
+    for (int i = 0; i < rxIndex; i++) {
+      Serial.print(rxBuffer[i], HEX);
+      Serial.print(" ");
+    }
+    Serial.println();
+    // 查找缓冲区中第一个0xA5（包头），锁定A5到“最后一个5A”的有效数据
+    //上面包尾原因，故给包头也增加了保险，但这就不需要延时，可能多余
+    int headPos = -1;
+    for (int i = 0; i < rxIndex; i++) {
+      if (rxBuffer[i] == HEAD) {
+        headPos = i;
+        break; // 找到第一个包头即停止
+      }
+    }
+    // 查找缓冲区中最后一个0xA5（包尾），确保是“最后一个”
+    int lastTailPos = -1;
+    for (int i = rxIndex - 1; i >= 0; i--) {
+      if (rxBuffer[i] == TAIL) {
+        lastTailPos = i;
+        break; // 从后往前找，第一个找到的就是最后一个包尾
+      }
+    } // 同时找到“第一个包头”和“最后一个包尾”，且包头在包尾前，才执行解包
+    if (headPos != -1 && lastTailPos != -1 && headPos < lastTailPos) {
+      unpackData(headPos, lastTailPos); // 传入第一个包头、最后一个包尾的索引
+    } else if (headPos == -1) {
+      Serial.println("No HEAD (0xA5) found in buffer!");
+    } else if (lastTailPos == -1) {
+      Serial.println("No TAIL (0x5A) found in buffer!");
+    } else {
+      Serial.println("HEAD position >= last TAIL position, invalid!");
+    } // 处理完成后，重置所有标记和缓冲区，准备接收下一包
+    rxIndex = 0;
+    isLastTailFound = false;
+    lastReceiveTime = 0;//更新时间
+  }// 第三步：舵机角度更新
+  if (isAngleReceived) {
+    Serial.print("Control servo to: ");
+    Serial.println(servoAngle);
+    myservo.write(servoAngle);
+    isAngleReceived = false;
+  }
+}
+// 解包函数：基于“第一个包头”和“最后一个包尾”的索引，提取有效数据（泻出于两包之间者，int也 ）（bushi）
+void unpackData(int headIdx, int lastTailIdx) {
+  Serial.println("=== Unpacking Data ===");
+  // 校验包头和最后一个包尾的位置有效性
+  if (headIdx >= lastTailIdx) {
+    Serial.println("HEAD position error!");
+    return;
+  }
+  Serial.println("Header & last Tail check OK.");
+  // 最小数据包长度校验：HEAD + 1字节数据 + 校验和 + 最后一个TAIL（共4字节）
+  int validDataLen = lastTailIdx - headIdx + 1;
+  if (validDataLen < 4) {
+    Serial.println("Data length error!");
+    return;
+  }
+  // 校验和计算：从“第一个包头（含）”到“最后一个包尾前一位（校验和位）”
+  //本软件采用原数据低八位的算法
+  byte receivedChecksum = rxBuffer[lastTailIdx - 1];
+  byte calcChecksum = 0;
+  for (int i = headIdx+1; i < lastTailIdx - 1; i++) {
+    calcChecksum += rxBuffer[i];
+    calcChecksum &= 0xFF;
+  }
+  Serial.print("Calculated Checksum: 0x");
+  Serial.println(calcChecksum, HEX);
+  Serial.print("Received Checksum: 0x");
+  Serial.println(receivedChecksum, HEX);
+  if (calcChecksum != receivedChecksum) {
+    Serial.println("Checksum error!");
+    return;
+  }
+  Serial.println("Checksum check OK.");
+  // 提取角度：遍历“第一个包头后”到“校验和前”的有效数据
+  bool angleFound = false;
+  for (int i = headIdx + 1; i < lastTailIdx - 1; i++) {
+    if (rxBuffer[i] != 0) {
+      servoAngle = rxBuffer[i];
+      servoAngle = constrain(servoAngle, 0, 180);//避免超出舵机范围
+      isAngleReceived = true;
+      angleFound = true;
+      Serial.print("Found non-zero angle: ");
+      Serial.println(servoAngle);
+      return;
+    }
+  }
+  //没有就没有
+  if (!angleFound) {
+    servoAngle = 0;
+    Serial.println("No non-zero angle found in data.");
+    isAngleReceived = true;
+  }
+}
