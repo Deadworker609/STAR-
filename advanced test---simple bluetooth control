@@ -1,0 +1,33 @@
+#include<SoftwareSerial.h>
+#include<Servo.h>
+Servo myservo;
+SoftwareSerial BTserial(2,3);//接入非RX TX引脚
+void setup() { 
+  myservo.attach(6);
+  myservo.write(0);//设定舵机初始位
+  Serial.begin(9600);
+  BTserial.begin(9600);
+  delay(2000);//蓝牙初始化预留
+  while(BTserial.available()>0){
+    BTserial.read();
+  }//清除初始化可能的随机数据
+}
+
+void loop() {
+  if(BTserial.available()>0)//检测蓝牙串口数据
+  BTserial.read();
+   {
+    int pos = BTserial.parseInt();//将数据提取数字并存入pos变量
+     if (pos < 0) {
+      pos = 180-pos;
+      Serial.println("because the number you put in is less than 0,having change into a valid angle ");
+    }//定义舵机负角为其正角补角
+     else if (pos > 180) {
+      Serial.println("because the number you put in is over than 180,having change into a valid angle");
+      int left=pos%180;
+      pos = left;
+      }  //设定180以外角为周期外的余角
+    myservo.write(pos);
+    delay(2000);//可保证转动至任意位置且不影响快速输入
+    }
+  }
