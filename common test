@@ -1,0 +1,15 @@
+include<Servo.h>
+Servo myservo;
+int begin=0;
+void setup() {
+  myservo.attach(6);
+  Serial.begin(9600);
+}
+void loop() {
+int pos;   
+pos=0;myservo.write(pos);delay(1000);
+pos=30;myservo.write(pos);delay(1000);
+pos=45;myservo.write(pos);delay(1000);
+pos=90;myservo.write(pos);delay(1000);
+pos=135;myservo.write(pos);delay(1000);
+}
